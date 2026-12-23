@@ -801,15 +801,23 @@ namespace nvrhi::d3d12
         
         hash_combine(hash, allowInputLayout ? 1u : 0u);
         
-        // Get a cached RS and AddRef it (if it exists)
-        RefCountPtr<RootSignature> rootsig = m_Resources.rootsigCache[hash];
+        std::lock_guard lockGuard(m_Resources.rootsigCacheMutex);
 
-        if (!rootsig)
+        if (const auto it = m_Resources.rootsigCache.find(hash); it != m_Resources.rootsigCache.end())
         {
-            // Does not exist - build a new one, take ownership
-            rootsig = checked_cast<RootSignature*>(buildRootSignature(pipelineLayouts, allowInputLayout, false).Get());
-            rootsig->hash = hash;
+            if (it->second->AddRef() > 1)
+            {
+                RefCountPtr<RootSignature> cached;
+                cached.Attach(it->second);
+                return cached;
+            }
+        }
 
+        RootSignatureHandle built = buildRootSignature(pipelineLayouts, allowInputLayout, false);
+        RefCountPtr<RootSignature> rootsig = checked_cast<RootSignature*>(built.Get());
+        if (rootsig)
+        {
+            rootsig->hash = hash;
             m_Resources.rootsigCache[hash] = rootsig;
         }
 
@@ -820,8 +828,9 @@ namespace nvrhi::d3d12
     RootSignature::~RootSignature()
     {
         // Remove the root signature from the cache
+        std::lock_guard lockGuard(m_Resources.rootsigCacheMutex);
         const auto it = m_Resources.rootsigCache.find(hash);
-        if (it != m_Resources.rootsigCache.end())
+        if (it != m_Resources.rootsigCache.end() && it->second == this)
             m_Resources.rootsigCache.erase(it);
     }
 
